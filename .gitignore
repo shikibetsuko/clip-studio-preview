@@ -1,0 +1,13 @@
+# ツールが実行時に自動生成するファイル（個人環境の情報を含むため公開しない）
+settings.json
+history.json
+thumb_cache/
+temp_preview.sqlite
+
+# Python
+__pycache__/
+*.pyc
+
+# 個人の作品ファイル
+test/
+*.clip
