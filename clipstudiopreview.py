@@ -28,16 +28,22 @@ from PyQt5.QtCore import Qt, QRunnable, QThreadPool, pyqtSignal, QObject
 ########################################################
 
 class ClipLoaderSignals(QObject):
-    finished = pyqtSignal()
-    progress = pyqtSignal(object)
+    # 第1引数の int は「世代番号」＝この読み込みが何回目の load_clips かを表す通し番号
+    finished = pyqtSignal(int)
+    progress = pyqtSignal(int, object)
 
 class ClipLoader(QRunnable):
-    def __init__(self, folder, exe_path, callback):
+    def __init__(self, folder, exe_path, generation):
         super().__init__()
         self.folder = folder
         self.exe_path = exe_path
         self.signals = ClipLoaderSignals()
-        self.callback = callback  # UIに追加する関数
+        self.generation = generation  # 自分が何世代目の読み込みかを覚えておく
+        self.cancelled = False        # True になったら途中でも読み込みをやめる
+
+    # 新しいフォルダが開かれたとき、古い読み込みを止めるために呼ばれる
+    def cancel(self):
+        self.cancelled = True
 
     def run(self):
         clip_files = sorted(self.folder.glob("*.clip"), key=natural_key)
@@ -45,10 +51,14 @@ class ClipLoader(QRunnable):
 
         # フォルダを先に emit（表示順はお好みで）
         for folder in subfolders:
-            self.signals.progress.emit(("folder", folder, None))
+            if self.cancelled:
+                return
+            self.signals.progress.emit(self.generation, ("folder", folder, None))
 
         # ファイルを emit
         for clip in clip_files:
+            if self.cancelled:
+                return
             # ① まずキャッシュを確認（あれば .clip 本体を読まずに済むので高速）
             centered = load_cached_thumbnail(clip)
             if centered is None:
@@ -57,9 +67,9 @@ class ClipLoader(QRunnable):
                 if preview:
                     centered = center_image_on_white(preview, size=(160, 160))
                     save_cached_thumbnail(clip, centered)
-            self.signals.progress.emit(("file", clip, centered))
+            self.signals.progress.emit(self.generation, ("file", clip, centered))
 
-        self.signals.finished.emit()
+        self.signals.finished.emit(self.generation)
 
 ########################################################
 ### 以下関数とクラス
@@ -440,6 +450,10 @@ class MainWindow(QWidget):
         self.thumb_items = []
         self._last_columns = None
 
+        # 読み込みの世代番号（load_clips のたびに +1 して、古い読み込みの結果を見分ける）
+        self.load_generation = 0
+        self.current_loader = None
+
         # ウィンドウ設定
         self.setWindowTitle("ClipStudio作品ビューア")
         self.settings = load_settings()
@@ -559,9 +573,17 @@ class MainWindow(QWidget):
         QApplication.processEvents()
 
         self.scroll_widget.setUpdatesEnabled(False)
-        loader = ClipLoader(folder, self.exe_path, self.add_clip_item)
+
+        # 世代を1つ進め、前の読み込みが残っていたらキャンセルする
+        # （キャンセルしても瞬時には止まらないので、届いた結果は世代番号で選別する）
+        self.load_generation += 1
+        if self.current_loader:
+            self.current_loader.cancel()
+
+        loader = ClipLoader(folder, self.exe_path, self.load_generation)
         loader.signals.progress.connect(self.add_clip_item)
         loader.signals.finished.connect(self.finish_loading)
+        self.current_loader = loader
         self.thread_pool.start(loader)
 
     def go_back(self):
@@ -588,7 +610,10 @@ class MainWindow(QWidget):
             self.load_clips(Path(folder))
 
 # 読み込み完了時にダイアログを閉じる
-    def finish_loading(self):
+    def finish_loading(self, generation):
+        # 古い世代の「完了」通知なら無視する（新しい読み込みのダイアログを誤って閉じないため）
+        if generation != self.load_generation:
+            return
         if hasattr(self, "progress_dialog") and self.progress_dialog:
             self.progress_dialog.close()
             self.progress_dialog = None
@@ -597,7 +622,10 @@ class MainWindow(QWidget):
         self.relayout_thumbnails(force=True)
 
 # 読み込んだサムネイルを1枚ずつグリッドに追加する関数
-    def add_clip_item(self, item):
+    def add_clip_item(self, generation, item):
+        # 古い世代（＝前に開いていたフォルダ）のサムネイルが混ざらないように無視する
+        if generation != self.load_generation:
+            return
         if len(item) == 3:
             kind, path, img = item
         else:
