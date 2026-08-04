@@ -23,8 +23,8 @@ CLIP STUDIO PAINT の作品ファイル(`.clip`)を、サムネイル付きで�
 ## インストール
 
 ```bash
-git clone https://github.com/<あなたのユーザー名>/Clipstudio-preview.git
-cd Clipstudio-preview
+git clone https://github.com/shikibetsuko/clip-studio-preview.git
+cd clip-studio-preview
 pip install -r requirements.txt
 ```
 
@@ -65,4 +65,4 @@ pip install -r requirements.txt
 
 ## ライセンス
 
-未設定(公開時に MIT License などの追加を推奨)
+[MIT License](LICENSE)
