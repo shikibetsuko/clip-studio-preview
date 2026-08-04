@@ -11,12 +11,14 @@ import subprocess
 import hashlib
 import mmap
 import tempfile
+import ctypes
+from ctypes import wintypes
 from pathlib import Path
 from PIL import Image
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QFileDialog,
     QVBoxLayout, QHBoxLayout, QScrollArea, QMessageBox, QLineEdit,
-    QDialog, QFormLayout, QGridLayout, QProgressDialog
+    QDialog, QFormLayout, QGridLayout, QProgressDialog, QMenu
 )
 from PyQt5.QtGui import QPixmap, QImage
 from PyQt5.QtCore import Qt, QRunnable, QThreadPool, pyqtSignal, QObject
@@ -66,6 +68,55 @@ class ClipLoader(QRunnable):
 SETTINGS_FILE = "settings.json"
 HISTORY_FILE = "history.json"
 CACHE_DIR = Path("thumb_cache")  # サムネイル画像の保存場所
+
+# サムネイル1枚の大きさ（列数の自動計算にも使う）
+ITEM_WIDTH = 160
+ITEM_HEIGHT = 215
+GRID_SPACING = 10
+GRID_MARGIN = 10
+
+
+# Windowsエクスプローラーの「プロパティ」画面を開く関数
+# ShellExecuteExW というWindowsの機能を ctypes（＝PythonからWindowsの
+# 内部機能を直接呼び出す標準ライブラリ）経由で使う
+def show_file_properties(file_path):
+    SEE_MASK_INVOKEIDLIST = 0x0000000C
+
+    class SHELLEXECUTEINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("fMask", ctypes.c_ulong),
+            ("hwnd", wintypes.HWND),
+            ("lpVerb", wintypes.LPCWSTR),
+            ("lpFile", wintypes.LPCWSTR),
+            ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", wintypes.HINSTANCE),
+            ("lpIDList", ctypes.c_void_p),
+            ("lpClass", wintypes.LPCWSTR),
+            ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD),
+            ("hIconOrMonitor", wintypes.HANDLE),
+            ("hProcess", wintypes.HANDLE),
+        ]
+
+    sei = SHELLEXECUTEINFO()
+    sei.cbSize = ctypes.sizeof(sei)
+    sei.fMask = SEE_MASK_INVOKEIDLIST
+    sei.lpVerb = "properties"
+    sei.lpFile = str(file_path)
+    sei.nShow = 1
+    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
+        QMessageBox.warning(None, "エラー", "プロパティ画面を開けませんでした")
+
+
+# ファイルの更新日時を「2026/08/04 15:30」の形式で返す関数
+def format_mtime(file_path):
+    try:
+        return time.strftime("%Y/%m/%d %H:%M", time.localtime(Path(file_path).stat().st_mtime))
+    except OSError:
+        return ""
 
 
 # .clipファイルごとのキャッシュファイルの場所を決める関数
@@ -258,21 +309,23 @@ class FolderThumbnail(QWidget):
         name_label = QLabel(folder_path.name)
         name_label.setAlignment(Qt.AlignCenter)
         name_label.setWordWrap(True)
-        name_label.setStyleSheet("font-size: 10px; color: #333;")
+        name_label.setStyleSheet("font-size: 13px; font-weight: bold; color: #333; border: none;")
         name_label.setAttribute(Qt.WA_TransparentForMouseEvents)
 
         layout.addWidget(image_label)
         layout.addWidget(name_label)
         self.setLayout(layout)
-        self.setFixedSize(*self.size)
+        self.setFixedSize(ITEM_WIDTH, ITEM_HEIGHT)
 
+        # 自作ウィジェットで背景・枠線のスタイルを描画するために必要な設定
+        self.setAttribute(Qt.WA_StyledBackground, True)
         self.setStyleSheet("""
-            QWidget {
+            FolderThumbnail {
                 background-color: white;
                 border: 1px solid #ccc;
                 border-radius: 8px;
             }
-            QWidget:hover {
+            FolderThumbnail:hover {
                 background-color: #e0e0e0;
                 border: 2px solid #666;
             }
@@ -292,8 +345,8 @@ class ClipItem(QWidget):
         self.size = (160, 160)
 
         layout = QVBoxLayout()
-        layout.setSpacing(4)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        layout.setContentsMargins(0, 0, 0, 4)
 
         # プレビュー画像（クリック可能）
         image_label = ClickableImage(file_path, exe_path)
@@ -310,24 +363,42 @@ class ClipItem(QWidget):
         name_label = QLabel(file_path.name)
         name_label.setAlignment(Qt.AlignCenter)
         name_label.setWordWrap(True)
-        name_label.setStyleSheet("font-size: 10px; color: #333;")
+        name_label.setStyleSheet("font-size: 13px; font-weight: bold; color: #333; border: none;")
         name_label.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+        # 更新日時ラベル（クリック不可）
+        date_label = QLabel(format_mtime(file_path))
+        date_label.setAlignment(Qt.AlignCenter)
+        date_label.setStyleSheet("font-size: 10px; color: #888; border: none;")
+        date_label.setAttribute(Qt.WA_TransparentForMouseEvents)
 
         layout.addWidget(image_label)
         layout.addWidget(name_label)
+        layout.addWidget(date_label)
         self.setLayout(layout)
+        self.setFixedSize(ITEM_WIDTH, ITEM_HEIGHT)
 
+        # 自作ウィジェットで背景・枠線のスタイルを描画するために必要な設定
+        self.setAttribute(Qt.WA_StyledBackground, True)
         self.setStyleSheet("""
-            QWidget {
+            ClipItem {
                 background-color: white;
                 border: 1px solid #ccc;
                 border-radius: 8px;
             }
-            QWidget:hover {
+            ClipItem:hover {
                 background-color: #e0e0e0;
                 border: 2px solid #666;
             }
         """)
+
+    # 右クリックでメニューを表示する（Qtが自動で呼んでくれるイベント関数）
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        prop_action = menu.addAction("プロパティ")
+        action = menu.exec_(event.globalPos())
+        if action == prop_action:
+            show_file_properties(self.file_path)
 
 # 設定ダイアログ
 class SettingsDialog(QDialog):
@@ -364,6 +435,10 @@ class MainWindow(QWidget):
         # 履歴スタックの初期化
         self.folder_history = []
         self.history_index = -1
+
+        # 表示中のサムネイル一覧（列数が変わったとき並べ直すために保持）
+        self.thumb_items = []
+        self._last_columns = None
 
         # ウィンドウ設定
         self.setWindowTitle("ClipStudio作品ビューア")
@@ -518,8 +593,10 @@ class MainWindow(QWidget):
             self.progress_dialog.close()
             self.progress_dialog = None
         self.scroll_widget.setUpdatesEnabled(True)
+        # 読み込み中にウィンドウ幅が変わっていた場合に備えて並べ直す
+        self.relayout_thumbnails(force=True)
 
-# 読み込みが完了したらスクロール領域の更新を再開
+# 読み込んだサムネイルを1枚ずつグリッドに追加する関数
     def add_clip_item(self, item):
         if len(item) == 3:
             kind, path, img = item
@@ -527,20 +604,43 @@ class MainWindow(QWidget):
             kind, path = item
             img = None
 
-        count = self.scroll_layout.count()
-        columns = 5
-        row = count // columns
-        col = count % columns
-
         if kind == "file":
             thumb = ClipItem(path, self.exe_path, img)
         elif kind == "folder":
             thumb = FolderThumbnail(path, callback=self.load_clips)
 
-        self.scroll_layout.addWidget(thumb, row, col)
+        # ウィンドウ幅から計算した列数で配置する
+        columns = self.current_columns()
+        index = len(self.thumb_items)
+        self.thumb_items.append(thumb)
+        self.scroll_layout.addWidget(thumb, index // columns, index % columns)
+
+    # 今のウィンドウ幅に収まる列数を計算する関数
+    def current_columns(self):
+        usable = self.scroll_area.viewport().width() - GRID_MARGIN * 2
+        return max(1, (usable + GRID_SPACING) // (ITEM_WIDTH + GRID_SPACING))
+
+    # 列数が変わっていたら、サムネイルを新しい列数で並べ直す関数
+    def relayout_thumbnails(self, force=False):
+        columns = self.current_columns()
+        if not force and columns == self._last_columns:
+            return
+        self._last_columns = columns
+
+        # レイアウトから外して（削除はしない）、新しい位置に置き直す
+        while self.scroll_layout.count():
+            self.scroll_layout.takeAt(0)
+        for i, widget in enumerate(self.thumb_items):
+            self.scroll_layout.addWidget(widget, i // columns, i % columns)
+
+    # ウィンドウサイズが変わるとQtが自動で呼んでくれるイベント関数
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.relayout_thumbnails()
 
 # サムネイルをクリアする関数
     def clear_thumbnails(self):
+        self.thumb_items = []
         while self.scroll_layout.count():
             item = self.scroll_layout.takeAt(0)
             widget = item.widget()
